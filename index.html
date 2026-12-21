@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Đóng dấu PDF</title>
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#e7ebf0;--ink:#172033;--paper:#fff;--seal:#b51f2a}
+@media(prefers-color-scheme:dark){:root{--bg:#141a24;--ink:#e8edf5;--paper:#222b3a;--seal:#e0535c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px -apple-system,sans-serif;padding:env(safe-area-inset-top) 12px 220px}
+h1{font-size:22px;color:var(--seal)}
+label.btn,button{display:block;flex:1;padding:13px 8px;border:1.5px solid var(--seal);border-radius:10px;background:var(--paper);color:var(--ink);font:inherit;text-align:center}
+button.main{background:var(--seal);color:#fff}
+button:disabled{opacity:.4}
+.row{display:flex;gap:8px;margin:8px 0;align-items:center}
+input[type=file]{display:none}
+.page{position:relative;margin:12px 0;box-shadow:0 1px 6px #0004}
+.page canvas{display:block;width:100%}
+.st{position:absolute;touch-action:none}
+.st img{display:block;width:100%;pointer-events:none}
+.st.on{outline:2px dashed var(--seal)}
+.st.on::after{content:"";position:absolute;right:-16px;bottom:-16px;width:32px;height:32px;border-radius:50%;background:var(--seal);border:3px solid #fff}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--paper);padding:4px 12px calc(8px + env(safe-area-inset-bottom));z-index:5}
+#work{position:fixed;left:-9999px;top:0;background:#fff;color:#000}
+#work table{border-collapse:collapse;font:13px Arial}#work td{border:1px solid #999;padding:3px 6px;white-space:nowrap}
+</style></head><body>
+<h1>Đóng dấu PDF</h1>
+<div class="row">
+<label class="btn">1. Chọn tài liệu<input id="doc" type="file" accept=".pdf,.docx,.xlsx,.xls"></label>
+<label class="btn">2. Chọn ảnh dấu<input id="img" type="file" accept="image/*"></label>
+</div>
+<label><input id="white" type="checkbox" checked> Xóa nền trắng của ảnh dấu (chọn trước khi tải ảnh)</label>
+<p id="msg" role="status">Chạm vào trang để đặt dấu. Kéo để di chuyển, kéo nút tròn để đổi cỡ.</p>
+<div id="pages"></div>
+<div id="work"></div>
+<footer>
+<div class="row">Cỡ dấu<input id="size" type="range" min="5" max="70" value="25" style="flex:1"></div>
+<div class="row"><button id="del" disabled>Xóa dấu</button><button id="all" disabled>Lặp mọi trang</button><button id="save" class="main" disabled>Xuất PDF</button></div>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.2/dist/docx-preview.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+let bytes,views=[],stamp,sel,name='tailieu';
+try{stamp=localStorage.getItem('stamp')}catch(e){}
+const msg=t=>$('msg').textContent=t;
+function state(){$('del').disabled=$('all').disabled=!sel;$('save').disabled=!views.length}
+function select(el){sel&&sel.classList.remove('on');sel=el;if(el){el.classList.add('on');$('size').value=parseFloat(el.style.width)}state()}
+
+// Giữ dấu nằm trong trang
+function place(el,x,y){const p=el.parentNode;
+x=Math.max(0,Math.min(x,p.clientWidth-el.offsetWidth));y=Math.max(0,Math.min(y,p.clientHeight-el.offsetHeight));
+el.style.left=x/p.clientWidth*100+'%';el.style.top=y/p.clientHeight*100+'%'}
+const resize=(el,w)=>{el.style.width=Math.max(5,Math.min(70,w))+'%';place(el,el.offsetLeft,el.offsetTop);$('size').value=parseFloat(el.style.width)};
+
+function addStamp(page,w){const el=document.createElement('div');el.className='st';el.style.width=w+'%';
+const im=new Image();im.src=stamp;el.append(im);page.append(el);
+el.onclick=e=>e.stopPropagation();
+el.onpointerdown=e=>{e.preventDefault();select(el);el.setPointerCapture(e.pointerId);
+const r=el.getBoundingClientRect(),sizing=e.clientX>r.right-24&&e.clientY>r.bottom-24;
+const sx=e.clientX,sy=e.clientY,l=el.offsetLeft,t=el.offsetTop,ow=el.offsetWidth;
+el.onpointermove=m=>sizing?resize(el,(ow+m.clientX-sx)/page.clientWidth*100):place(el,l+m.clientX-sx,t+m.clientY-sy);
+el.onpointerup=el.onpointercancel=()=>el.onpointermove=null};
+return im.decode().then(()=>el)}
+
+async function render(){$('pages').innerHTML='';views=[];select(null);
+const pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;
+for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i),vp=pg.getViewport({scale:1.5});
+const box=document.createElement('div'),c=document.createElement('canvas');box.className='page';
+c.width=vp.width;c.height=vp.height;box.append(c);$('pages').append(box);
+await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+views.push({box,vp});
+box.onclick=async e=>{if(!stamp)return msg('Hãy chọn ảnh dấu trước.');
+const r=box.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+const el=await addStamp(box,+$('size').value);place(el,x-el.offsetWidth/2,y-el.offsetHeight/2);select(el)}}
+state()}
+
+// Word/Excel: chụp thành ảnh rồi chia trang A4
+async function toPdf(nodes){const out=await PDFLib.PDFDocument.create();
+for(const n of nodes){const c=await html2canvas(n,{scale:1.5,backgroundColor:'#fff'});
+const land=c.width>c.height*1.1,W=land?842:595,H=land?595:842,slice=Math.floor(c.width*H/W);
+for(let y=0;y<c.height-4;y+=slice){const p=document.createElement('canvas');p.width=c.width;p.height=slice;
+const g=p.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,p.width,p.height);g.drawImage(c,0,-y);
+const j=await out.embedJpg(p.toDataURL('image/jpeg',.92));out.addPage([W,H]).drawImage(j,{x:0,y:0,width:W,height:H})}}
+return out.save()}
+
+$('doc').onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Đang mở tệp...');
+try{const buf=await f.arrayBuffer(),w=$('work');w.innerHTML='';name=f.name.replace(/\.\w+$/,'');
+if(/\.pdf$/i.test(f.name))bytes=new Uint8Array(buf);
+else if(/\.docx$/i.test(f.name)){await docx.renderAsync(buf,w,null,{inWrapper:false});bytes=await toPdf(w.querySelectorAll('section.docx'))}
+else{const wb=XLSX.read(buf),nodes=wb.SheetNames.filter(s=>wb.Sheets[s]['!ref']).map(s=>{const d=document.createElement('div');d.style.cssText='width:max-content;min-width:700px;padding:30px';d.innerHTML=XLSX.utils.sheet_to_html(wb.Sheets[s]);w.append(d);return d});bytes=await toPdf(nodes)}
+await render();w.innerHTML='';msg('Chạm vào trang để đặt dấu.')}
+catch(err){msg('Không mở được tệp này. Hãy lưu thành PDF rồi chọn lại.')}};
+
+$('img').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();
+im.onload=()=>{const k=Math.min(1,800/im.width),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;
+const g=c.getContext('2d');g.drawImage(im,0,0,c.width,c.height);
+if($('white').checked){const d=g.getImageData(0,0,c.width,c.height),a=d.data;
+for(let i=0;i<a.length;i+=4)if(Math.min(a[i],a[i+1],a[i+2])>185)a[i+3]=0;g.putImageData(d,0,0)}
+stamp=c.toDataURL();try{localStorage.setItem('stamp',stamp)}catch(x){}
+msg('Đã tải dấu. Chạm vào trang để đặt.')};
+im.src=URL.createObjectURL(f)};
+
+$('size').oninput=e=>sel&&resize(sel,+e.target.value);
+$('del').onclick=()=>{sel.remove();select(null)};
+$('all').onclick=async()=>{const s=sel;for(const v of views)if(v.box!==s.parentNode){
+const el=await addStamp(v.box,parseFloat(s.style.width));el.firstChild.src=s.firstChild.src;el.style.left=s.style.left;el.style.top=s.style.top}
+msg('Đã đặt dấu lên mọi trang.')};
+
+let file;
+$('save').onclick=async()=>{
+try{const doc=await PDFLib.PDFDocument.load(bytes);
+for(const [i,{box,vp}] of views.entries())for(const el of box.querySelectorAll('.st')){
+const k=vp.width/box.clientWidth,page=doc.getPage(i);
+const [x,y]=vp.convertToPdfPoint(el.offsetLeft*k,(el.offsetTop+el.offsetHeight)*k);
+const im=await doc.embedPng(el.firstChild.src);
+page.drawImage(im,{x,y,width:el.offsetWidth*k/vp.scale,height:el.offsetHeight*k/vp.scale,rotate:PDFLib.degrees(page.getRotation().angle)})}
+file=new File([await doc.save()],name+'_dadongdau.pdf',{type:'application/pdf'});
+try{await navigator.share({files:[file]})}
+catch(err){if(err.name==='AbortError')return;const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click()}
+}catch(err){msg('Không xuất được. PDF có thể đang đặt mật khẩu.')}};
+</script></body></html>
